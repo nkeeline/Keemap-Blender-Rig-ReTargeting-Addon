@@ -16,6 +16,19 @@ def Update():
     #bpy.context.view_layer.update()
     #bpy.ops.wm.redraw_timer(type='DRAW_WIN_SWAP', iterations=1)
 
+def CapturePoseBoneState(bone):
+    # Return the pose state that the correction calculators are allowed to change.
+    return {
+        'matrix_basis': bone.matrix_basis.copy(),
+        'rotation_mode': bone.rotation_mode,
+    }
+
+def RestorePoseBoneState(bone, state):
+    """Restore a state captured by :func:`CapturePoseBoneState`."""
+    bone.rotation_mode = state['rotation_mode']
+    bone.matrix_basis = state['matrix_basis']
+    Update()
+
 def get_point_on_vector(initial_pt, terminal_pt, distance):
     v = np.array(initial_pt, dtype=float)
     u = np.array(terminal_pt, dtype=float)
@@ -206,7 +219,7 @@ def SetBonePositionPole(SourceArmature, SourceBoneName, DestinationArmature, Des
 def GetBoneMatrix(bone):
     return bone.matrix
     
-def CalcLocationOffset(index):  
+def CalcLocationOffset(index, operator):
     scene = bpy.context.scene
     KeeMap = scene.keemap_settings 
     bone_mapping_list = scene.keemap_bone_mapping_list
@@ -216,9 +229,9 @@ def CalcLocationOffset(index):
     DestArmName = KeeMap.destination_rig_name
     
     if SourceArmName == "":
-        self.report({'ERROR'}, "Must Have a Source Armature Name Entered")
+        operator.report({'ERROR'}, "Must Have a Source Armature Name Entered")
     elif DestArmName == "":
-        self.report({'ERROR'}, "Must Have a Destination Armature Name Entered")
+        operator.report({'ERROR'}, "Must Have a Destination Armature Name Entered")
     else:
         SourceArm = bpy.data.objects[SourceArmName]
         DestArm  = bpy.data.objects[DestArmName]
@@ -227,9 +240,9 @@ def CalcLocationOffset(index):
         DestBoneName = bone_mapping_list[index].DestinationBoneName
                     
         if SourceBoneName == "":
-            self.report({'ERROR'}, "Must Have a Source Bone Name Entered")
+            operator.report({'ERROR'}, "Must Have a Source Bone Name Entered")
         elif DestBoneName == "":
-            self.report({'ERROR'}, "Must Have a Destination Bone Name Entered")
+            operator.report({'ERROR'}, "Must Have a Destination Bone Name Entered")
         else:
             sourceBone = SourceArm.pose.bones[SourceBoneName]
             print("Source Bone: ", SourceBoneName)
@@ -245,17 +258,22 @@ def CalcLocationOffset(index):
             print("Source Bone Pose Space: ",sourcepos)
             currentDestPosPS = destBone.location.copy()
             print("Pose Space of ", destBone.name, " before move: ",currentDestPosPS)
-            SetBonePositionWS(destBone, DestArm,sourcepos)
-            Update()
-            DestMovedtoSourcePS = destBone.location.copy()
-            print("Pose Space of ", destBone.name, " after moved to source position: ",DestMovedtoSourcePS)
-            SetBonePositionWS(destBone, DestArm,destpos)
-            Update()
-            delta = currentDestPosPS - DestMovedtoSourcePS
-            print("Pose Space Delta of ", destBone.name, " : ",delta)
-            bone_mapping_list[index].position_correction_factor.x = delta.x
-            bone_mapping_list[index].position_correction_factor.y = delta.y
-            bone_mapping_list[index].position_correction_factor.z = delta.z
+            destBoneState = CapturePoseBoneState(destBone)
+            try:
+                SetBonePositionWS(destBone, DestArm,sourcepos)
+                Update()
+                DestMovedtoSourcePS = destBone.location.copy()
+                print("Pose Space of ", destBone.name, " after moved to source position: ",DestMovedtoSourcePS)
+                delta = currentDestPosPS - DestMovedtoSourcePS
+                print("Pose Space Delta of ", destBone.name, " : ",delta)
+                bone_mapping_list[index].position_correction_factor.x = delta.x
+                bone_mapping_list[index].position_correction_factor.y = delta.y
+                bone_mapping_list[index].position_correction_factor.z = delta.z
+            finally:
+                # The calculation needs a temporary pose assignment to let
+                # Blender resolve parent/constraint space. Never leave that
+                # assignment on the destination rig.
+                RestorePoseBoneState(destBone, destBoneState)
             #mt = SourceArm.convert_space(pose_bone=sourceBone, 
             #    matrix=GetBoneMatrix(sourceBone), 
             #    from_space='POSE', 
@@ -321,7 +339,7 @@ def CalcLocationOffset(index):
             #SetBonePositionWS(destBone, DestArm, destpos)
             Update()
             
-def CalcRotationOffset(index):    
+def CalcRotationOffset(index, operator):
     scene = bpy.context.scene
     KeeMap = scene.keemap_settings 
     bone_mapping_list = scene.keemap_bone_mapping_list
@@ -332,9 +350,9 @@ def CalcRotationOffset(index):
     DestArmName = KeeMap.destination_rig_name
     
     if SourceArmName == "":
-        self.report({'ERROR'}, "Must Have a Source Armature Name Entered")
+        operator.report({'ERROR'}, "Must Have a Source Armature Name Entered")
     elif DestArmName == "":
-        self.report({'ERROR'}, "Must Have a Destination Armature Name Entered")
+        operator.report({'ERROR'}, "Must Have a Destination Armature Name Entered")
     else:
         SourceArm = bpy.data.objects[SourceArmName]
         DestArm  = bpy.data.objects[DestArmName]
@@ -346,65 +364,60 @@ def CalcRotationOffset(index):
         xPose = bone_mapping_list[index].bone_transpose_axis
         
         if SourceBoneName == "":
-            self.report({'ERROR'}, "Must Have a Source Bone Name Entered")
+            operator.report({'ERROR'}, "Must Have a Source Bone Name Entered")
         elif DestBoneName == "":
-            self.report({'ERROR'}, "Must Have a Destination Bone Name Entered")
+            operator.report({'ERROR'}, "Must Have a Destination Bone Name Entered")
         else:
             destBone = DestArm.pose.bones[DestBoneName]
             sourceBone = SourceArm.pose.bones[SourceBoneName]
-            if KeeMap.bone_rotation_mode == "EULER":
-                destBoneMode = 'XYZ'
-            else:
-                destBoneMode = 'QUATERNION'
-            destBone.rotation_mode = destBoneMode
-            
-            StartingDestBoneWSQuat = GetBoneWSQuat(destBone, DestArm)
-            print("Destination Bone Starting WS")
-            print(StartingDestBoneWSQuat.to_euler())
-            if KeeMap.bone_rotation_mode == "EULER":
-                destBoneStartPosition = destBone.rotation_euler.copy()
-            else:
-                destBoneStartPosition = destBone.rotation_quaternion.copy()
-            #print(destBoneStartPosition)
+            destBoneState = CapturePoseBoneState(destBone)
             
             HasTwist = bone_mapping_list[index].has_twist_bone
             if HasTwist and KeeMap.bone_rotation_mode == "EULER":
                 TwistBoneName = bone_mapping_list[index].TwistBoneName
-                TwistBone = DestArm.pose.bones[TwistBoneName]
-                y =  TwistBone.rotation_euler.y
+                if TwistBoneName == "":
+                    operator.report({'ERROR'}, "Twist Bone is enabled but has no destination bone name")
+                    return
+                TwistBone = DestArm.pose.bones.get(TwistBoneName)
+                if TwistBone is None:
+                    operator.report({'ERROR'}, "Twist Bone '%s' was not found on the destination rig" % TwistBoneName)
+                    return
+                TwistBoneState = CapturePoseBoneState(TwistBone)
             else:
                 TwistBoneName = ''
+                TwistBone = None
+                TwistBoneState = None
                 
-            CorrQuat =  mathutils.Quaternion((1,0,0,0))
-            SetBoneRotation(SourceArm, SourceBoneName, DestArm, DestBoneName, TwistBoneName, CorrQuat, False, HasTwist, xferAxis,xPose, KeeMap.bone_rotation_mode)
-            Update()
-            
-            ModifiedDestBoneWSQuat = GetBoneWSQuat(destBone, DestArm)
-            print("Destination Bone After Modifying WS")
-            print(ModifiedDestBoneWSQuat.to_euler())
-            
-            q = ModifiedDestBoneWSQuat.rotation_difference(StartingDestBoneWSQuat)
-            print('Difference between before and After modification')
-            print(q.to_euler())
-            corrEuler = q.to_euler()
-            print(math.degrees(corrEuler.x))
-            print(math.degrees(corrEuler.y))
-            print(math.degrees(corrEuler.z))
-            print(corrEuler.to_quaternion())
-            bone_mapping_list[index].CorrectionFactor.x = corrEuler.x
-            bone_mapping_list[index].CorrectionFactor.y = corrEuler.y
-            bone_mapping_list[index].CorrectionFactor.z = corrEuler.z
-            bone_mapping_list[index].QuatCorrectionFactor = q
-            
-            if KeeMap.bone_rotation_mode == "EULER":
-                destBone.rotation_euler = destBoneStartPosition
-            else:
-                destBone.rotation_quaternion = destBoneStartPosition
-            
-            if HasTwist and KeeMap.bone_rotation_mode == "EULER":
-                TwistBone.rotation_euler.y = y
-                destBone.rotation_euler.y = 0
-            print(destBoneStartPosition)
+            try:
+                destBone.rotation_mode = ('XYZ' if KeeMap.bone_rotation_mode == "EULER"
+                                          else 'QUATERNION')
+                StartingDestBoneWSQuat = GetBoneWSQuat(destBone, DestArm)
+                print("Destination Bone Starting WS")
+                print(StartingDestBoneWSQuat.to_euler())
+                CorrQuat =  mathutils.Quaternion((1,0,0,0))
+                SetBoneRotation(SourceArm, SourceBoneName, DestArm, DestBoneName, TwistBoneName, CorrQuat, False, HasTwist, xferAxis,xPose, KeeMap.bone_rotation_mode, operator)
+                Update()
+
+                ModifiedDestBoneWSQuat = GetBoneWSQuat(destBone, DestArm)
+                print("Destination Bone After Modifying WS")
+                print(ModifiedDestBoneWSQuat.to_euler())
+
+                q = ModifiedDestBoneWSQuat.rotation_difference(StartingDestBoneWSQuat)
+                print('Difference between before and After modification')
+                print(q.to_euler())
+                corrEuler = q.to_euler()
+                print(math.degrees(corrEuler.x))
+                print(math.degrees(corrEuler.y))
+                print(math.degrees(corrEuler.z))
+                print(corrEuler.to_quaternion())
+                bone_mapping_list[index].CorrectionFactor.x = corrEuler.x
+                bone_mapping_list[index].CorrectionFactor.y = corrEuler.y
+                bone_mapping_list[index].CorrectionFactor.z = corrEuler.z
+                bone_mapping_list[index].QuatCorrectionFactor = q
+            finally:
+                RestorePoseBoneState(destBone, destBoneState)
+                if TwistBoneState is not None:
+                    RestorePoseBoneState(TwistBone, TwistBoneState)
             
             
 def GetBoneWSQuat(Bone, Arm):
@@ -416,7 +429,7 @@ def GetBoneWSQuat(Bone, Arm):
     
     return source_bone_world_matrix.to_quaternion()
         
-def SetBoneRotation(SourceArmature, SourceBoneName, DestinationArmature, DestinationBoneName, DestinationTwistBoneName, CorrectionQuat, WeShouldKeyframe, hastwistbone, xferAxis, Transpose, mode):
+def SetBoneRotation(SourceArmature, SourceBoneName, DestinationArmature, DestinationBoneName, DestinationTwistBoneName, CorrectionQuat, WeShouldKeyframe, hastwistbone, xferAxis, Transpose, mode, operator):
 
     #Get the rotation of the bone in edit mode
 #    SourceBoneEdit = SourceArmature.data.bones[SourceBoneName]
@@ -432,8 +445,8 @@ def SetBoneRotation(SourceArmature, SourceBoneName, DestinationArmature, Destina
     #rotate the edit rotation quat first to armature rotation
     #ArmatureSpaceBoneEditPosition = RigArmature.rotation_quaternion * BoneEditRotation
     if(DestinationTwistBoneName == "" and hastwistbone):
-        self.report({'ERROR'}, "You checked Twist Bone, but no name of bone entered!")
-        hastwistbone = False
+        operator.report({'ERROR'}, "You checked Twist Bone, but no name of bone entered!")
+        return
     elif hastwistbone:  
         TwistBone = DestinationArmature.pose.bones[DestinationTwistBoneName]
     destination_bone =  DestinationArmature.pose.bones[DestinationBoneName]
@@ -524,7 +537,7 @@ def SetBoneRotation(SourceArmature, SourceBoneName, DestinationArmature, Destina
         TwistBone.rotation_mode = 'XYZ'
         yrotation = destination_bone.rotation_euler.y
         destination_bone.rotation_euler.y = 0
-        TwistBone.rotation_euler.y = math.degrees(yrotation)
+        TwistBone.rotation_euler.y = yrotation
         #print('Setting Twist Bone: ' + yrotation)
         #TwistBone.rotation_mode = 'QUATERNION'
         #destination_bone.rotation_mode = 'QUATERNION'
@@ -676,7 +689,7 @@ class KEEMAP_TestSetRotationOfBone(bpy.types.Operator):
                 #print('correction in:')
                 #print(CorrQuat.to_euler())
                 if bone_mapping_list[index].set_bone_rotation:
-                    SetBoneRotation(SourceArm, SourceBoneName, DestArm, DestBoneName, TwistBoneName, CorrQuat, self.keyframe, HasTwist, xferAxis,xPose, KeeMap.bone_rotation_mode)
+                    SetBoneRotation(SourceArm, SourceBoneName, DestArm, DestBoneName, TwistBoneName, CorrQuat, self.keyframe, HasTwist, xferAxis,xPose, KeeMap.bone_rotation_mode, self)
                 if bone_mapping_list[index].set_bone_position:
                     if bone_mapping_list[index].postion_type == "SINGLE_BONE_OFFSET":
                         corr = bone_mapping_list[index].position_correction_factor
@@ -802,7 +815,7 @@ class KEEMAP_AutoGetBoneCorrection(bpy.types.Operator):
     def execute(self, context): 
         scene = bpy.context.scene
         index = scene.keemap_bone_mapping_list_index 
-        CalcRotationOffset(index)
+        CalcRotationOffset(index, self)
                 
         return{'FINISHED'}
 
@@ -816,7 +829,7 @@ class KEEMAP_AutoGetBoneCorrectionPosition(bpy.types.Operator):
     def execute(self, context): 
         scene = bpy.context.scene
         index = scene.keemap_bone_mapping_list_index 
-        CalcLocationOffset(index)
+        CalcLocationOffset(index, self)
                 
         return{'FINISHED'}
         
@@ -836,9 +849,11 @@ class KEEMAP_AutoGetBoneCorrectionAllBonesPositionandRotation(bpy.types.Operator
         for bone_settings in bone_mapping_list:
             index = i
             print(bone_settings.name)
-            CalcRotationOffset(index)
-            if "pole" not in  bone_settings.name.lower():
-                CalcLocationOffset(index)
+            if bone_settings.set_bone_rotation:
+                CalcRotationOffset(index, self)
+            if (bone_settings.set_bone_position and
+                    bone_settings.postion_type == "SINGLE_BONE_OFFSET"):
+                CalcLocationOffset(index, self)
             i = i+1
         return{'FINISHED'}
         
